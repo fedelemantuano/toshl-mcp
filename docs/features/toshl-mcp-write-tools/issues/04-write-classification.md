@@ -1,6 +1,6 @@
 # 04. Create and edit categories and tags
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: [01](01-create-entries.md)
 
@@ -13,10 +13,10 @@ and change a tag's primary category within the same type.
 
 ## Acceptance criteria
 
-- [ ] Create an expense and income category and tag on an opt-in server and return stable IDs.
-- [ ] Rename preserves the resource ID and existing values. A tag can move to a primary category of the same type.
-- [ ] Reject a type change or mismatched category. Surface provider conflicts without overwriting another update.
-- [ ] Creation reuses the established uncertain-outcome behavior. Verify both mode visibility and CRUD requests at the MCP boundary.
+- [x] Create an expense and income category and tag on an opt-in server and return stable IDs.
+- [x] Rename preserves the resource ID and existing values. A tag can move to a primary category of the same type.
+- [x] Reject a type change or mismatched category. Surface provider conflicts without overwriting another update.
+- [x] Creation reuses the established uncertain-outcome behavior. Verify both mode visibility and CRUD requests at the MCP boundary.
 
 ## Recommended implementation model
 

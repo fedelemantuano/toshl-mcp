@@ -1,6 +1,10 @@
 import logging
+import re
+from collections.abc import AsyncIterator
 from datetime import date
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
+from uuid import uuid4
 
 import httpx
 from tenacity import (
@@ -12,12 +16,27 @@ from tenacity import (
 from tenacity.wait import wait_base
 
 from toshl_mcp.config import Settings
-from toshl_mcp.models import Account, Budget, Category, Entry, Tag, ToshlSummary
+from toshl_mcp.models import (
+    Account,
+    Budget,
+    Category,
+    CreateResult,
+    Entry,
+    Tag,
+    ToshlSummary,
+)
 
 logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _PER_PAGE = 200
+_MAX_CURRENCY_PRECISION = 9
+_CREATE_MARKER = "toshl_mcp_create_operation"
+_SAFE_METHODS = frozenset({"GET", "HEAD"})
+
+
+class ToshlResponseError(ValueError):
+    """Toshl returned a response with an unexpected shape."""
 
 
 def _is_retryable(exc: BaseException) -> bool:
@@ -27,12 +46,93 @@ def _is_retryable(exc: BaseException) -> bool:
     return isinstance(exc, httpx.TransportError)
 
 
+def resource_path(collection: str, resource_id: str) -> str:
+    """Place a Toshl ID in a single URL path segment."""
+    if resource_id in {"", ".", ".."} or re.search(r"[/\\\s]", resource_id):
+        raise ValueError("Invalid Toshl resource ID")
+    return f"{collection}/{quote(resource_id, safe='')}"
+
+
+def _entry_path(entry_id: str) -> str:
+    return resource_path("/entries", entry_id)
+
+
+def _resource_id(value: object) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[^/\s]+", value):
+        return value
+    return None
+
+
+def _created_id(response: httpx.Response, path: str) -> str | None:
+    if response.status_code != httpx.codes.CREATED:
+        return None
+
+    location = response.headers.get("Location")
+    if location:
+        try:
+            location_path = httpx.URL(location).path
+        except httpx.InvalidURL:
+            location_path = ""
+        if location_path.startswith(f"{path}/"):
+            resource_id = _resource_id(location_path.removeprefix(f"{path}/"))
+            if resource_id is not None:
+                return resource_id
+
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return _resource_id(body.get("id")) if isinstance(body, dict) else None
+
+
+def _reference_page_link(
+    response: httpx.Response, relation: str
+) -> tuple[httpx.URL, int] | None:
+    link = response.links.get(relation)
+    if link is None:
+        return None
+
+    url = response.url.join(link["url"])
+    params = url.params
+    page = params.get("page", "")
+    if (
+        url.copy_with(query=None) != response.url.copy_with(query=None)
+        or not re.fullmatch(r"[0-9]+", page)
+        or params.get("per_page", str(_PER_PAGE)) != str(_PER_PAGE)
+        or set(params) - {"page", "per_page", "expand", "include_deleted"}
+        or params.get("expand", "false") != "false"
+        or params.get("include_deleted", "false") != "false"
+        or len(params.multi_items()) != len(params)
+    ):
+        raise ToshlResponseError("Toshl pagination changed the reference scan scope")
+    return url, int(page)
+
+
+def _reference_next_page(
+    response: httpx.Response, page: int, last_page: int, page_size: int
+) -> tuple[str | None, int]:
+    last_link = _reference_page_link(response, "last")
+    if last_link is not None:
+        last_page = max(last_page, last_link[1])
+
+    next_link = _reference_page_link(response, "next")
+    if next_link is not None:
+        url, next_page = next_link
+        if next_page != page + 1:
+            raise ToshlResponseError("Toshl pagination did not advance one page")
+        return str(url), last_page
+
+    if page < last_page or page_size >= _PER_PAGE:
+        raise ToshlResponseError("Toshl pagination ended before coverage was proven")
+    return None, last_page
+
+
 class ToshlClient:
     """Async HTTP client for the Toshl Finance REST API.
 
     Must be used as an async context manager to manage the underlying
-    httpx connection pool. Retries transient failures automatically via
-    tenacity and paginates all list endpoints transparently.
+    httpx connection pool. Retries transient read failures via tenacity
+    and paginates list endpoints transparently.
     """
 
     def __init__(
@@ -73,14 +173,22 @@ class ToshlClient:
             await self._http.aclose()
             logger.debug("ToshlClient HTTP session closed")
 
+    def require_writes(self) -> None:
+        """Check startup authorization before attempting a mutation."""
+        if not self._settings.enable_writes:
+            raise PermissionError("Toshl writes require TOSHL_ENABLE_WRITES=true")
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        """Execute a single HTTP request with automatic retry on transient errors."""
+        """Send a request, retrying transient failures for reads only."""
+        read_only = method in _SAFE_METHODS
+        if not read_only:
+            self.require_writes()
         if self._http is None:
             raise RuntimeError("ToshlClient must be used as async context manager")
         async for attempt in AsyncRetrying(
             retry=retry_if_exception(_is_retryable),
             wait=self._retry_wait,
-            stop=self._retry_stop,
+            stop=self._retry_stop if read_only else stop_after_attempt(1),
             reraise=True,
         ):
             with attempt:
@@ -100,35 +208,224 @@ class ToshlClient:
         absent. Toshl lists ``X-Total-Count`` in its exposed headers but
         never actually sends it, so it cannot drive the loop.
         """
+        return [item async for page in self._get_pages(path, params) for item in page]
+
+    async def _get_pages(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        verify_coverage: bool = False,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
         request_params: dict[str, Any] | None = {
             **(params or {}),
             "per_page": _PER_PAGE,
             "page": 0,
         }
         url = path
-        results: list[dict[str, Any]] = []
+        page = last_page = 0
 
         while True:
             response = await self._request("GET", url, params=request_params)
-            data: list[dict[str, Any]] = response.json()
-            results.extend(data)
+            data = response.json()
+            if not isinstance(data, list) or not all(
+                isinstance(item, dict) for item in data
+            ):
+                raise ToshlResponseError("Toshl returned an invalid list response")
             logger.debug("GET %s fetched %d items", url, len(data))
+            yield data
 
-            next_link = response.links.get("next")
-            if next_link is None:
-                if len(data) == _PER_PAGE:
-                    logger.warning(
-                        "GET %s returned a full page (%d items) without a "
-                        "'next' link; results may be truncated",
-                        url,
-                        _PER_PAGE,
-                    )
-                return results
+            if verify_coverage:
+                next_url, last_page = _reference_next_page(
+                    response, page, last_page, len(data)
+                )
+                if next_url is None:
+                    return
+            else:
+                next_link = response.links.get("next")
+                if next_link is None:
+                    if len(data) == _PER_PAGE:
+                        logger.warning(
+                            "GET %s returned a full page (%d items) without a "
+                            "'next' link; results may be truncated",
+                            url,
+                            _PER_PAGE,
+                        )
+                    return
+                next_url = next_link["url"]
 
-            # The server owns pagination state: follow its URL verbatim,
-            # query string included.
-            url = next_link["url"]
+            # Follow the provider's pagination URL, including its query string.
+            url = next_url
             request_params = None
+            page += 1
+
+    async def iter_usage_records(
+        self, collection: Literal["entries", "budgets", "tags"]
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield records across all dates with usage coverage checks."""
+        params = None if collection == "tags" else {"expand": False}
+        async for page in self._get_pages(
+            f"/{collection}", params, verify_coverage=True
+        ):
+            for item in page:
+                yield item
+
+    async def get_resource(self, path: str) -> dict[str, Any]:
+        """Read a single Toshl resource, preserving the provider payload."""
+        response = await self._request("GET", path)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ToshlResponseError("Toshl returned an invalid resource response")
+        return data
+
+    async def delete_resource(
+        self, path: str, *, params: dict[str, Any] | None = None
+    ) -> None:
+        """Send one DELETE and require Toshl's documented acknowledgement."""
+        try:
+            response = await self._request("DELETE", path, params=params)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if not httpx.codes.is_server_error(status) and status not in {
+                httpx.codes.REQUEST_TIMEOUT,
+                httpx.codes.TOO_MANY_REQUESTS,
+            }:
+                raise
+        except httpx.RequestError:
+            pass
+        else:
+            if response.status_code == httpx.codes.NO_CONTENT:
+                return
+        raise ToshlResponseError("Toshl did not acknowledge the deletion")
+
+    async def update_resource(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send one versioned PUT and return Toshl's resource representation."""
+        response = await self._request("PUT", path, json=payload, params=params)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ToshlResponseError("Toshl returned an invalid update response")
+        return data
+
+    async def get_entry(self, entry_id: str) -> dict[str, Any]:
+        """Fetch one Entry with its provider version and metadata intact."""
+        entry = await self.get_resource(_entry_path(entry_id))
+        if entry.get("id") != entry_id:
+            raise ToshlResponseError("Toshl returned an unexpected Entry ID")
+        return entry
+
+    async def get_entry_if_present(self, entry_id: str) -> dict[str, Any] | None:
+        """Distinguish a missing or deleted Entry from a failed read."""
+        try:
+            entry = await self.get_entry(entry_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {httpx.codes.NOT_FOUND, httpx.codes.GONE}:
+                return None
+            raise
+        deleted = entry.get("deleted", False)
+        if not isinstance(deleted, bool):
+            raise ToshlResponseError("Toshl returned an invalid Entry deletion flag")
+        return None if deleted else entry
+
+    async def update_entry(
+        self, entry_id: str, payload: dict[str, Any], *, recurring: bool
+    ) -> dict[str, Any]:
+        """Update one Entry or one Occurrence in a Recurring series."""
+        entry = await self.update_resource(
+            _entry_path(entry_id),
+            payload,
+            params={"update": "one"} if recurring else None,
+        )
+        if entry.get("id") != entry_id:
+            raise ToshlResponseError("Toshl returned an unexpected Entry ID")
+        return entry
+
+    async def create_resource(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        lookup_params: dict[str, Any] | None = None,
+    ) -> CreateResult:
+        """Submit one POST and reconcile ambiguity using its Toshl extra field."""
+        operation_id = str(uuid4())
+        extra = {**payload.get("extra", {}), _CREATE_MARKER: operation_id}
+        try:
+            response = await self._request(
+                "POST", path, json={**payload, "extra": extra}
+            )
+        except httpx.RequestError:
+            resource_id = None
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if httpx.codes.is_client_error(status) and status not in {
+                httpx.codes.REQUEST_TIMEOUT,
+                httpx.codes.TOO_MANY_REQUESTS,
+            }:
+                raise
+            resource_id = None
+        else:
+            resource_id = _created_id(response, path)
+
+        if resource_id is not None:
+            return CreateResult(
+                status="created", id=resource_id, operation_id=operation_id
+            )
+
+        try:
+            candidates = await self._get_all_pages(path, lookup_params)
+        except (httpx.HTTPError, ValueError):
+            candidates = []
+
+        matching_ids = set()
+        for candidate in candidates:
+            metadata = candidate.get("extra")
+            if (
+                isinstance(metadata, dict)
+                and metadata.get(_CREATE_MARKER) == operation_id
+            ):
+                resource_id = _resource_id(candidate.get("id"))
+                if resource_id is not None:
+                    matching_ids.add(resource_id)
+        if len(matching_ids) == 1:
+            return CreateResult(
+                status="created",
+                id=matching_ids.pop(),
+                operation_id=operation_id,
+                reconciled=True,
+            )
+
+        return CreateResult(
+            status="unknown",
+            operation_id=operation_id,
+            message="Toshl may have created the resource. Check Toshl before retrying.",
+        )
+
+    async def _get_currencies(self, code: str) -> dict[str, Any]:
+        response = await self._request(
+            "GET", "/currencies", params={"currencies": code}
+        )
+        currencies = response.json()
+        if not isinstance(currencies, dict):
+            raise ToshlResponseError("Toshl returned an invalid currencies response")
+        return currencies
+
+    async def supports_currency(self, code: str) -> bool:
+        """Return whether Toshl lists the given currency code."""
+        return code in await self._get_currencies(code)
+
+    async def get_currency_precision(self, code: str) -> int:
+        """Read the number of decimal places Toshl uses for a currency."""
+        currency = (await self._get_currencies(code)).get(code)
+        precision = currency.get("precision") if isinstance(currency, dict) else None
+        if type(precision) is not int or not 0 <= precision <= _MAX_CURRENCY_PRECISION:
+            raise ToshlResponseError("Toshl did not return valid currency precision")
+        return precision
 
     async def get_accounts(self) -> list[Account]:
         """Return all accounts including archived ones."""
@@ -138,7 +435,12 @@ class ToshlClient:
         logger.info("Fetched %d accounts", len(accounts))
         return accounts
 
-    async def get_entries(
+    async def delete_entry(self, entry_id: str, *, single_occurrence: bool) -> None:
+        """Submit one deletion and require Toshl's documented acknowledgement."""
+        params = {"delete": "one"} if single_occurrence else None
+        await self.delete_resource(_entry_path(entry_id), params=params)
+
+    async def get_entries(  # noqa: PLR0913
         self,
         from_date: str,
         to_date: str,
@@ -146,6 +448,7 @@ class ToshlClient:
         category: str | None = None,
         tags: str | None = None,
         account: str | None = None,
+        has_tags: bool | None = None,
     ) -> list[Entry]:
         """Return transactions in the given date range with optional filters.
 
@@ -155,6 +458,7 @@ class ToshlClient:
             category: Filter by category ID.
             tags: Filter by tag IDs, comma-separated.
             account: Filter by account ID.
+            has_tags: Select expenses and income with or without tags.
         """
         logger.info("Fetching entries from=%s to=%s", from_date, to_date)
         params: dict[str, Any] = {"from": from_date, "to": to_date}
@@ -165,6 +469,13 @@ class ToshlClient:
         if account is not None:
             params["account"] = account
         data = await self._get_all_pages("/entries", params)
+        if has_tags is not None:
+            data = [
+                item
+                for item in data
+                if item.get("transaction") is None
+                and bool(item.get("tags")) is has_tags
+            ]
         entries = [Entry.model_validate(item) for item in data]
         logger.info("Fetched %d entries", len(entries))
         return entries
@@ -203,7 +514,11 @@ class ToshlClient:
         if type is not None:
             params["type"] = type
         data = await self._get_all_pages("/categories", params or None)
-        categories = [Category.model_validate(item) for item in data]
+        categories = [
+            Category.model_validate(item)
+            for item in data
+            if item.get("type") != "system"
+        ]
         logger.info("Fetched %d categories", len(categories))
         return categories
 

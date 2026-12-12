@@ -1,6 +1,6 @@
 # 05. Find untagged expenses and income
 
-Status: ready-for-agent
+Status: resolved
 
 Blocked by: None
 
@@ -13,9 +13,9 @@ the existing entries tool.
 
 ## Acceptance criteria
 
-- [ ] With the untagged filter, absent and empty tag lists match. Tagged entries and both sides of transfers are excluded.
-- [ ] Matches on later pages in the requested period are returned. Existing calls without the filter keep their results.
-- [ ] The filter is discoverable in the read-only tool schema and can be verified through an MCP call with a multi-page fixture.
+- [x] With the untagged filter, absent and empty tag lists match. Tagged entries and both sides of transfers are excluded.
+- [x] Matches on later pages in the requested period are returned. Existing calls without the filter keep their results.
+- [x] The filter is discoverable in the read-only tool schema and can be verified through an MCP call with a multi-page fixture.
 
 ## Recommended implementation model
 

@@ -1,8 +1,12 @@
 from collections.abc import Generator
 from datetime import date
+from importlib import reload
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+import respx
+from mcp.shared.memory import create_connected_server_and_client_session
 
 import toshl_mcp.server as server_module
 from toshl_mcp.models import Account, Budget, Category, Currency, Entry, Summary, Tag
@@ -172,3 +176,102 @@ class TestMain:
         with patch.object(server_module.mcp, "run") as mock_run:
             server_module.main()
         mock_run.assert_called_once_with(transport="stdio")
+
+
+@pytest.mark.parametrize(
+    ("has_tags", "expected_ids"),
+    [
+        (False, ["expense", "income"]),
+        (True, ["tagged"]),
+        (None, ["tagged", "source", "expense", "income", "destination"]),
+    ],
+)
+async def test_get_entries_tag_presence_filter_through_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    has_tags: bool | None,
+    expected_ids: list[str],
+) -> None:
+    arguments = {"from_date": "2026-12-01", "to_date": "2026-12-31", "category": "17"}
+    params = {
+        "from": arguments["from_date"],
+        "to": arguments["to_date"],
+        "category": "17",
+    }
+    first_query = httpx.QueryParams({**params, "page": "0", "per_page": "200"})
+    next_query = httpx.QueryParams({**params, "page": "1", "per_page": "200"})
+    next_url = f"https://api.toshl.com/entries?{next_query}"
+    entry = {
+        "amount": -5,
+        "account": "42",
+        "category": "17",
+        "currency": {"code": "EUR"},
+        "date": "2026-12-12",
+    }
+    try:
+        with (
+            monkeypatch.context() as environment,
+            respx.mock(base_url="https://api.toshl.com") as api,
+        ):
+            environment.setenv("TOSHL_ENABLE_WRITES", "false")
+            environment.setenv("TOSHL_TOKEN", "synthetic-token")
+            reload(server_module)
+            first = api.get("/entries", params=first_query).respond(
+                200,
+                headers={"Link": f'<{next_url}>; rel="next"'},
+                json=[
+                    {**entry, "id": "tagged", "tags": ["7"]},
+                    {
+                        **entry,
+                        "id": "source",
+                        "transaction": {"id": "destination", "account": "43"},
+                    },
+                ],
+            )
+            later = api.get("/entries", params=next_query).respond(
+                200,
+                json=[
+                    {**entry, "id": "expense"},
+                    {**entry, "id": "income", "amount": 5, "tags": []},
+                    {
+                        **entry,
+                        "id": "destination",
+                        "account": "43",
+                        "amount": 5,
+                        "tags": [],
+                        "transaction": {"id": "source", "account": "42"},
+                    },
+                ],
+            )
+            async with create_connected_server_and_client_session(
+                server_module.mcp
+            ) as session:
+                registered = {t.name: t for t in (await session.list_tools()).tools}
+                tool = registered["get_entries"]
+                assert "create_entry" not in registered
+                assert tool.annotations is not None and tool.annotations.readOnlyHint
+                assert set(tool.inputSchema["required"]) == {"from_date", "to_date"}
+                schema = tool.inputSchema["properties"]["has_tags"]
+                assert {"type": "boolean"} in schema["anyOf"]
+                assert schema["default"] is None
+                assert "transfers" in schema["description"]
+                tool_args = (
+                    arguments
+                    if has_tags is None
+                    else {**arguments, "has_tags": has_tags}
+                )
+                result = await session.call_tool("get_entries", tool_args)
+            assert first.call_count == later.call_count == 1
+            assert [call.request.url.params for call in api.calls] == [
+                first_query,
+                next_query,
+            ]
+    finally:
+        reload(server_module)
+
+    assert not result.isError and result.structuredContent is not None
+    entries = result.structuredContent["result"]
+    assert [entry["id"] for entry in entries] == expected_ids
+    assert all("transaction" not in entry for entry in entries)
+    assert [entry["tags"] for entry in entries] == [
+        ["7"] if entry_id == "tagged" else [] for entry_id in expected_ids
+    ]

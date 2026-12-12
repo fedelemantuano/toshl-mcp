@@ -144,9 +144,13 @@ CSV or another source using the same operations it uses for single requests.
 ## Further Notes
 
 The agreed design is documented in the Toshl Finance glossary and the ADRs on
-transfer tools and client confirmation. Toshl's public documentation leaves
-some provider behavior to verify, including the companion entry on creation or
-deletion and the effects of deleting a used tag through the API.
+transfer tools and client confirmation. The live test for used Tag deletion
+verified that the affected Entry survives. Live Transfer creation and update
+verified both Entries and their account amounts, including fixed exchange
+rates for Transfers across currencies. Live deletion verified that both Entries
+are removed after one delete request. [Tag deletion verification](issues/07-delete-classification.md#live-verification) ·
+[Transfer creation verification](issues/08-create-transfer.md#live-verification) ·
+[Transfer update and deletion verification](issues/09-manage-transfer.md#live-verification)
 
 - [Toshl Entries](https://developer.toshl.com/docs/entries/)
 - [Toshl entry create](https://developer.toshl.com/docs/entries/create/)
