@@ -43,7 +43,9 @@
 
 ### Issue tracker
 
-Issues live in GitHub Issues for `fedelemantuano/toshl-mcp`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Use Local Markdown under `docs/features/` for specs and tickets created by the
+Matt Pocock skills. Read [the issue tracker instructions](docs/agents/issue-tracker.md)
+before publishing, fetching, triaging, or implementing a ticket.
 
 ### Triage labels
 
