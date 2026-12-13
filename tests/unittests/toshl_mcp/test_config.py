@@ -41,3 +41,18 @@ def test_settings_is_frozen() -> None:
     s = Settings(toshl_token="tok")
     with pytest.raises(dataclasses.FrozenInstanceError):
         s.toshl_token = "other"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, False), ("false", False), ("1", False), ("true", True)],
+)
+def test_writes_require_explicit_opt_in(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool
+) -> None:
+    monkeypatch.setenv("TOSHL_TOKEN", "mytoken")
+    if value is None:
+        monkeypatch.delenv("TOSHL_ENABLE_WRITES", raising=False)
+    else:
+        monkeypatch.setenv("TOSHL_ENABLE_WRITES", value)
+    assert get_settings().enable_writes is expected

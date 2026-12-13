@@ -104,14 +104,14 @@ class TestGetEntries:
         )
         assert result == entries
         client.get_entries.assert_awaited_once_with(
-            "2024-01-01", "2024-01-31", category="42", tags="1"
+            "2024-01-01", "2024-01-31", category="42", tags="1", has_tags=None
         )
 
     async def test_no_filters(self) -> None:
         client = _make_client(get_entries=[])
         await get_entries(client, "2024-01-01", "2024-01-31")
         client.get_entries.assert_awaited_once_with(
-            "2024-01-01", "2024-01-31", category=None, tags=None
+            "2024-01-01", "2024-01-31", category=None, tags=None, has_tags=None
         )
 
 
