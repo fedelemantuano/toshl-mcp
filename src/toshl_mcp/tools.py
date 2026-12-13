@@ -373,6 +373,30 @@ async def _entry_update_conflict(
     )
 
 
+def _entry_update_matches(updated: dict[str, Any], patch: dict[str, Any]) -> bool:
+    if updated.get("deleted") or updated.get("transaction") is not None:
+        return False
+
+    # Check the resource shape before interpreting omitted optional fields.
+    entry = Entry.model_validate(updated)
+    amount = updated["amount"]
+    observed: dict[str, Any] = {
+        "account": entry.account,
+        "amount": entry.amount if type(amount) in (int, float) else None,
+        "category": entry.category,
+        "currency": entry.currency.code,
+        "date": entry.date.isoformat(),
+        "desc": entry.desc if entry.desc is not None else "",
+        "tags": set(entry.tags),
+    }
+    expected = patch.copy()
+    if "currency" in expected:
+        expected["currency"] = expected["currency"]["code"]
+    if "tags" in expected:
+        expected["tags"] = set(expected["tags"])
+    return all(observed[key] == value for key, value in expected.items())
+
+
 async def _submit_entry_update(
     client: ToshlClient,
     entry_id: str,
@@ -381,9 +405,11 @@ async def _submit_entry_update(
     patch: dict[str, Any],
 ) -> EntryUpdateResult:
     try:
-        await client.update_entry(
+        updated = await client.update_entry(
             entry_id, payload, recurring=current.get("repeat") is not None
         )
+        if _entry_update_matches(updated, patch):
+            return EntryUpdateResult(status="updated", id=entry_id)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         if status == httpx.codes.CONFLICT:
@@ -395,8 +421,6 @@ async def _submit_entry_update(
             raise
     except (httpx.RequestError, ValueError):
         pass
-    else:
-        return EntryUpdateResult(status="updated", id=entry_id)
 
     return EntryUpdateResult(
         status="unknown",

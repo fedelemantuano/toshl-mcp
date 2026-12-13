@@ -145,8 +145,9 @@ async def test_lists_tag_usage_with_one_date_unfiltered_scan(
         (2, 0),
         (0, 2),
         (0, 0),
-        (0, None),
+        (None, None),
     ]
+    assert "did not provide an Entry usage counter" in result[-1]["entries"]["reason"]
     assert "did not provide a Budget usage counter" in result[-1]["budgets"]["reason"]
     assert all(set(r["entries"]) == {"count", "verified", "reason"} for r in result)
 
@@ -190,6 +191,41 @@ async def test_incomplete_entries_never_report_verified_zero(
     assert result["entries"]["count"] is None
     assert result["entries"]["verified"] is False
     assert result["entries"]["reason"]
+    assert result["budgets"] == {"count": 0, "verified": True, "reason": None}
+
+
+@pytest.mark.parametrize(
+    ("counts", "entries", "expected_status", "expected_count"),
+    [
+        ({"budgets": 0}, [], "unknown", None),
+        ({"entries": False, "budgets": 0}, [], "unknown", None),
+        ({"entries": "0", "budgets": 0}, [], "unknown", None),
+        ({"entries": -1, "budgets": 0}, [], "unknown", None),
+        ({"budgets": 0}, [{"id": "e1", "tags": ["1"]}], "used", 1),
+    ],
+)
+async def test_invalid_entry_counter_keeps_usage_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+    counts: dict[str, Any],
+    entries: list[dict[str, Any]],
+    expected_status: str,
+    expected_count: int | None,
+) -> None:
+    async with _read_only_session(monkeypatch) as (session, api):
+        api.get("/tags/1").respond(
+            200, json={"id": "1", "name": "Coffee", "counts": counts}
+        )
+        _records(api, "/entries", records=entries)
+        _records(api, "/budgets")
+        (result,) = await _usage(session, "1")
+
+    assert result["status"] == expected_status
+    assert result["verified"] is False
+    assert result["entries"] == {
+        "count": expected_count,
+        "verified": False,
+        "reason": "Toshl did not provide an Entry usage counter.",
+    }
     assert result["budgets"] == {"count": 0, "verified": True, "reason": None}
 
 

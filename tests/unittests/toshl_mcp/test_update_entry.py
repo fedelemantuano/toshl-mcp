@@ -195,7 +195,10 @@ async def test_bank_synced_update_preserves_all_other_values(
         def put(request: httpx.Request) -> httpx.Response:
             assert not request.url.params
             assert json.loads(request.content) == expected
-            return httpx.Response(200, json=current | changed_fields)
+            updated = current | changed_fields
+            if updated["desc"] == "":
+                del updated["desc"]
+            return httpx.Response(200, json=updated)
 
         write = api.put(_ENTRY_PATH).mock(side_effect=put)
         _result(await _update(session, changes), "updated")
@@ -214,7 +217,11 @@ async def test_add_remove_and_clear_tags_explicitly(
 
         def put(request: httpx.Request) -> httpx.Response:
             current.update(json.loads(request.content))
-            return httpx.Response(200, json=current)
+            updated = current.copy()
+            tags = updated.pop("tags")
+            if tags:
+                updated["tags"] = list(reversed(tags))
+            return httpx.Response(200, json=updated)
 
         write = api.put(_ENTRY_PATH).mock(side_effect=put)
         for changes, expected in [
@@ -282,7 +289,9 @@ async def test_account_and_currency_are_validated(
 
         changes = {"account_id": "account-2", "currency": "GBP"}
         write = api.put(_ENTRY_PATH).respond(
-            200, json=entry | {"account": "account-2", "currency": {"code": "GBP"}}
+            200,
+            json=entry
+            | {"account": "account-2", "currency": {"code": "GBP", "rate": 1.13}},
         )
         _result(await _update(session, changes), "updated")
         payload = json.loads(write.calls.last.request.content)
@@ -440,6 +449,29 @@ async def test_conflict_returns_values_for_review_and_does_not_replay(
             assert result["changes"]["modified"]["current"] == "new version"
         else:
             assert "latest Entry could not be read" in result["message"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"description": "Changed"}, {"description": ""}, {"clear_tags": True}],
+    ids=["change-description", "clear-description", "clear-tags"],
+)
+@pytest.mark.parametrize("complete", [True, False], ids=["unchanged", "id-only"])
+async def test_same_id_without_confirmed_changes_returns_unknown(
+    connect: SessionConnection,
+    api: respx.MockRouter,
+    entry: dict[str, Any],
+    changes: dict[str, Any],
+    complete: bool,
+) -> None:
+    async with connect() as session:
+        api.get(_ENTRY_PATH).respond(200, json=entry)
+        reported = entry if complete else {"id": entry["id"]}
+        api.put(_ENTRY_PATH).respond(200, json=reported)
+
+        result = _result(await _update(session, changes), "unknown")
+        assert "Check Toshl before retrying" in result["message"]
+        assert [call.request.method for call in api.calls] == ["GET", "PUT"]
 
 
 @pytest.mark.parametrize("mode", ["lost", "server_failed", "unexpected_body"])

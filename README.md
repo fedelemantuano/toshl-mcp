@@ -86,14 +86,12 @@ its count, whether it was verified, and a reason if coverage is incomplete.
 An unverified positive count is a lower bound. An unverified count with no
 observed matches is `null`.
 
-Entry coverage requires complete date-unfiltered pagination and agreement
-with Toshl's Entry usage counter when available. Budget coverage requires
-complete pagination and agreement between the distinct Budget matches and
-Toshl's explicit Budget usage counter. Toshl documents an active Budget
-list and provides no separate archived or inactive Budget selector, so
-the tool relies on that counter to corroborate Budget coverage. If a
-counter is missing from the Tag list, a single-Tag query checks what the
-Tag detail endpoint supplies.
+Verified coverage requires complete pagination and an explicit Toshl usage
+counter that matches the distinct records found in each collection. The Entry
+scan covers all dates. Toshl documents an active Budget list and provides no
+separate archived or inactive Budget selector, so the Budget counter
+corroborates coverage. If a counter is missing from the Tag list, query a
+single Tag to use the counters from its detail endpoint.
 [Toshl Entries](https://developer.toshl.com/docs/entries/list/),
 [Toshl Budgets](https://developer.toshl.com/docs/budgets/),
 [Toshl Tag counters](https://developer.toshl.com/docs/tags/)
@@ -178,12 +176,13 @@ rate from the amounts supplied. Use the destination currency's supported
 number of decimal places. The description is optional.
 
 A result of `created` contains `source_entry_id` and `destination_entry_id`
-after the server checks the two Entries, their reciprocal links, and the
-amounts, currencies, and Accounts. The server sends one create request and
-can reconcile a lost response by its `operation_id`. `partial` means Toshl
-returned an Entry and the server could not verify the linked pair. `unknown`
-means the server could not verify any Entry for the attempt. For either
-outcome, check Toshl before calling `create_transfer` again.
+after the server checks the two Entries, their reciprocal links, the
+amounts, currencies, and Accounts, and any requested source description.
+The server sends one create request and can reconcile a lost response by
+its `operation_id`. `partial` means Toshl returned an Entry and the server
+could not verify the linked pair or a requested description. `unknown` means
+the server could not verify any Entry for the attempt. For either outcome,
+check Toshl before calling `create_transfer` again.
 
 ### `update_transfer`
 
@@ -208,8 +207,11 @@ to USD 108.25.
 The two Accounts stay linked. Same-currency amounts must agree. On a
 cross-currency update, Toshl uses a fixed exchange rate to credit the amount
 in the destination Account's currency. A recurring update applies to one
-Occurrence. To preserve different nominal amounts already stored on the two
-Entries, edit their date or description in Toshl.
+Occurrence. When the Entries store different nominal amounts, a date or
+description change that would need to preserve those amounts is blocked.
+Toshl can overwrite the companion amount and date in that representation.
+A revaluation is also blocked if it would replace a different companion
+date that the caller did not ask to change.
 
 The MCP sends one update and checks both original Entry IDs, their links,
 and their Account amounts. The result names both IDs. `unchanged` means the
@@ -258,10 +260,11 @@ Toshl can recalculate the exchange rate for the new currency pair.
 
 The tool updates one recurring Occurrence. Use the dedicated Transfer workflow
 for linked Entries. Toshl controls which updates it accepts for bank-synced
-Entries. An `updated` result includes the affected Entry ID. If the Entry
-already has the requested values, the tool returns `unchanged`. On a `conflict`,
-review the `before`, `proposed`, and available `current` values for each changed
-field. If the outcome is `unknown`, check Toshl before retrying.
+Entries. The tool returns `updated` with the affected Entry ID when the Toshl
+response confirms the requested changes. If the Entry already has those values,
+the tool returns `unchanged`. On a `conflict`, review the `before`, `proposed`,
+and available `current` values for each changed field. If the response cannot
+confirm the update, the tool returns `unknown`. Check Toshl before retrying.
 [Toshl entry update](https://developer.toshl.com/docs/entries/update/)
 
 ### `preview_delete_entry` and `delete_entry`

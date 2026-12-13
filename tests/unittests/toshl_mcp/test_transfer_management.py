@@ -251,6 +251,39 @@ async def test_update_transfer_verifies_partial_and_uncertain_outcomes(
         assert result["source"]["desc"] == "Someone edited it"
 
 
+async def test_metadata_update_reads_exchange_rate_from_destination_entry(
+    connect: SessionFactory, api: respx.MockRouter
+) -> None:
+    _accounts(api)
+    source, destination = _entry_pair("USD")
+    destination["currency"] = {**destination["currency"], "rate": 0.75}
+    _reads(api, source, destination)
+
+    def update(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        source.update(desc=payload["desc"], modified=_NEW_VERSION)
+        destination.update(
+            desc=payload["desc"],
+            currency=payload["transaction"]["currency"],
+            modified=_NEW_VERSION,
+        )
+        return httpx.Response(200, json=source)
+
+    put = api.put(_SOURCE).mock(side_effect=update)
+    async with connect() as session:
+        result = _result(
+            await session.call_tool(
+                "update_transfer",
+                {"entry_id": "21", "changes": {"description": "New description"}},
+            ),
+            "updated",
+        )
+
+    assert put.call_count == 1
+    assert source["transaction"]["currency"]["rate"] == 0.8
+    assert result["destination"]["currency"]["rate"] == 0.75
+
+
 async def test_transfer_occurrence_preserves_existing_fixed_rate_and_uses_one(
     connect: SessionFactory, api: respx.MockRouter
 ) -> None:
@@ -360,6 +393,34 @@ async def test_unequal_nominals_preview_but_do_not_send_metadata_only_put(
     assert preview["destination"]["account_amount"] == 1.25
     assert "stored nominal amounts differ" in _error(result)
     assert all(call.request.method == "GET" for call in api.calls)
+
+
+async def test_native_revaluation_does_not_replace_an_untouched_companion_date(
+    connect: SessionFactory, api: respx.MockRouter
+) -> None:
+    _accounts(api)
+    source, destination = _entry_pair("USD")
+    destination.update(amount=1.08, currency={"code": "USD", "rate": 1})
+    destination["date"] = _NEW_DATE
+    _reads(api, source, destination)
+    put = api.put(_SOURCE).respond(200, json=source)
+
+    async with connect() as session:
+        result = await session.call_tool(
+            "update_transfer",
+            {
+                "entry_id": "21",
+                "changes": {
+                    "source_amount": 2,
+                    "source_currency": "EUR",
+                    "destination_amount": 2.5,
+                    "destination_currency": "USD",
+                },
+            },
+        )
+
+    assert "companion date" in _error(result)
+    assert not put.called
 
 
 @pytest.mark.parametrize(("currency", "recurring"), [("EUR", True), ("USD", False)])

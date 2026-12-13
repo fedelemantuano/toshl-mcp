@@ -100,15 +100,18 @@ def _pair(arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         companion_currency.update(
             rate=round(source["amount"] / destination["amount"], 10), fixed=True
         )
+    source_entry = {
+        "id": "21",
+        "date": _DATE,
+        "account": source["account_id"],
+        "amount": -source["amount"],
+        "currency": {"code": source["currency"], "rate": 1},
+        "transaction": {"id": "22", "account": destination["account_id"]},
+    }
+    if "description" in arguments:
+        source_entry["desc"] = arguments["description"]
     return (
-        {
-            "id": "21",
-            "date": _DATE,
-            "account": source["account_id"],
-            "amount": -source["amount"],
-            "currency": {"code": source["currency"], "rate": 1},
-            "transaction": {"id": "22", "account": destination["account_id"]},
-        },
+        source_entry,
         {
             "id": "22",
             "date": _DATE,
@@ -280,6 +283,7 @@ async def test_credit_must_fit_the_destination_currency_precision(
         ("source", {"currency": {"code": "USD"}}),
         ("source", {"currency": {"code": "EUR", "rate": 2}}),
         ("source", {"transaction": {"id": "22", "account": "99"}}),
+        ("source", {"desc": "Unexpected description"}),
         ("destination", {"amount": 10.11}),
         ("destination", {"currency": {"code": "USD", "rate": 1, "fixed": False}}),
         ("destination", {"currency": {"code": "EUR", "rate": 1, "fixed": True}}),
@@ -313,6 +317,37 @@ async def test_transfer_rejects_mismatched_entry_pair(
     assert result["destination_entry_id"] == "22"
     assert "before retrying" in result["message"]
     assert post.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("description", "status"),
+    [(None, "created"), ("", "created"), ("Move savings", "partial")],
+    ids=["omitted-intent", "explicit-empty", "missing-requested-description"],
+)
+async def test_transfer_handles_omitted_source_description(
+    connect: SessionFactory,
+    api: respx.MockRouter,
+    arguments: dict[str, Any],
+    description: str | None,
+    status: str,
+) -> None:
+    if description is None:
+        arguments.pop("description")
+    else:
+        arguments["description"] = description
+    _accounts(api)
+    source, destination = _pair(arguments)
+    source.pop("desc", None)
+    post = api.post("/entries").respond(201, headers={"Location": "/entries/21"})
+    api.get("/entries/21").respond(200, json=source)
+    companion = api.get("/entries/22").respond(200, json=destination)
+
+    async with connect() as session:
+        result = _result(await session.call_tool("create_transfer", arguments), status)
+
+    assert result["source_entry_id"] == "21"
+    assert result["destination_entry_id"] == "22"
+    assert post.call_count == companion.call_count == 1
 
 
 async def test_same_currency_credit_requires_unit_rate_when_reported(

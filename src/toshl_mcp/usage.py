@@ -78,10 +78,11 @@ class _ReferenceScan:
         expected_count = _counter(record, scope)
         reason = self.reason
         if reason is None:
-            if expected_count is not None and expected_count != len(ids):
+            if expected_count is None:
+                reference = "an Entry" if scope == "entries" else "a Budget"
+                reason = f"Toshl did not provide {reference} usage counter."
+            elif expected_count != len(ids):
                 reason = "Toshl's usage counter differs from the references found."
-            elif scope == "budgets" and expected_count is None:
-                reason = "Toshl did not provide a Budget usage counter."
         return ReferenceEvidence(ids, reason)
 
 

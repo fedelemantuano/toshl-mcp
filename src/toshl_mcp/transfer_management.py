@@ -221,17 +221,19 @@ def _put_payload(
         "account": pair.destination["account"],
         "currency": destination["currency"],
     }
-    prior_currency = pair.source["transaction"].get("currency")
-    if expected.destination["currency"] == pair.destination["currency"] and isinstance(
-        prior_currency, dict
-    ):
-        transaction["currency"] = current_entry_update_fields(
-            {"currency": prior_currency}
-        )["currency"]
     if -source["amount"] != destination["amount"]:
         raise ValueError(
-            "Toshl may change the companion amount when the stored nominal "
-            "amounts differ. Edit this Transfer in Toshl to preserve those amounts."
+            "Toshl may overwrite the companion amount when the stored nominal "
+            "amounts differ."
+        )
+    if (
+        -pair.source["amount"] != pair.destination["amount"]
+        and source["date"] != destination["date"]
+    ):
+        raise ValueError(
+            "Toshl may overwrite the companion date when revaluing a Transfer "
+            "with different stored nominal amounts. Supply a date only if both "
+            "Entries should use that date."
         )
     return source | {"transaction": transaction}
 

@@ -114,6 +114,8 @@ async def _verify_transfer(  # noqa: PLR0913
     destination: TransferSide,
     entry_date: str,
     quantum: Decimal | None,
+    *,
+    description: str | None,
 ) -> TransferCreateResult:
     result = TransferCreateResult(
         status="unknown",
@@ -160,8 +162,17 @@ async def _verify_transfer(  # noqa: PLR0913
             source.amount, currency.get("rate"), destination.amount, quantum
         ):
             return result
-    result.status = "created"
-    result.message = None
+    confirmed_description = source_entry.get("desc")
+    if description is not None and description != (
+        "" if confirmed_description is None else confirmed_description
+    ):
+        result.message = (
+            "Toshl did not confirm the requested source description. "
+            "Review both accounts in Toshl before retrying."
+        )
+    else:
+        result.status = "created"
+        result.message = None
     return result
 
 
@@ -219,5 +230,11 @@ async def create_transfer(
             },
         )
     return await _verify_transfer(
-        client, attempt, source, destination, entry_date, quantum
+        client,
+        attempt,
+        source,
+        destination,
+        entry_date,
+        quantum,
+        description=description,
     )

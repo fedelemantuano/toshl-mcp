@@ -179,6 +179,30 @@ async def test_unverified_reference_scan_blocks_deletion(
     assert all(call.request.method == "GET" for call in api.calls)
 
 
+@pytest.mark.parametrize("scope", _COLLECTION)
+async def test_missing_entry_counter_blocks_deletion_despite_empty_lists(
+    monkeypatch: pytest.MonkeyPatch, api: respx.MockRouter, scope: str
+) -> None:
+    path = f"/{_COLLECTION[scope]}/42"
+    _reference_routes(api, scope, [], [])
+    api.get(path).respond(200, json={**_TARGET, "counts": {"budgets": 0}})
+    mutation = api.delete(path).respond(204)
+
+    async with mcp_session(monkeypatch) as session:
+        preview = await _preview(session, scope)
+        assert preview["entries"] == {
+            "count": None,
+            "verified": False,
+            "reason": "Toshl did not provide an Entry usage counter.",
+        }
+        assert preview["blockers"]
+        result = _content(await _delete(session, scope, preview["preview_token"]))
+        assert result["status"] == "blocked"
+        assert result["preview"] == preview
+
+    assert mutation.call_count == 0
+
+
 @pytest.mark.parametrize("collection", ["entries", "budgets"])
 async def test_same_count_different_reference_ids_refresh_the_preview(
     monkeypatch: pytest.MonkeyPatch, api: respx.MockRouter, collection: str
