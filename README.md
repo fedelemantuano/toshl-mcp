@@ -1,5 +1,7 @@
 # Toshl MCP
 
+![A computer connected to a wallet by a red cable](docs/assets/social-preview.jpg)
+
 [![PyPI - Version](https://img.shields.io/pypi/v/toshl-mcp)](https://pypi.org/project/toshl-mcp/)
 [![PyPI - Downloads](https://img.shields.io/pypi/dm/toshl-mcp?color=blue)](https://pypistats.org/packages/toshl-mcp)
 
@@ -9,7 +11,11 @@ MCP server that connects Codex, ChatGPT Desktop, Claude Desktop, and other
 local MCP clients to the [Toshl Finance API](https://developer.toshl.com/docs/).
 Transport: stdio. Auth: Toshl Personal Token via HTTP Basic Auth.
 
-<video src="https://github.com/user-attachments/assets/a098586e-9711-46ae-a12a-8eb5f568403b" controls autoplay loop muted width="100%"></video>
+## Demo
+
+![Claude uses Toshl MCP to compare grocery spending by store and chart monthly electricity costs](docs/assets/demo.webp)
+
+[Watch the full demo](https://github.com/user-attachments/assets/a098586e-9711-46ae-a12a-8eb5f568403b) (MP4, 53 seconds)
 
 ## Tools
 
