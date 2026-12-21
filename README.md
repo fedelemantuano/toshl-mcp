@@ -15,7 +15,7 @@ Transport: stdio. Auth: Toshl Personal Token via HTTP Basic Auth.
 
 ![Claude uses Toshl MCP to compare grocery spending by store and chart monthly electricity costs](docs/assets/demo.webp)
 
-[Watch the full demo (MP4, 53 seconds)](https://github.com/user-attachments/assets/a098586e-9711-46ae-a12a-8eb5f568403b)
+[Watch the full demo](https://github.com/user-attachments/assets/a098586e-9711-46ae-a12a-8eb5f568403b) (MP4, 53 seconds)
 
 ## Tools
 
